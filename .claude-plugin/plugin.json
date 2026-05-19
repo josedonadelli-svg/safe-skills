@@ -15,5 +15,6 @@
     "./skills/productivity/grill-me",
     "./skills/productivity/handoff",
     "./skills/productivity/write-a-skill"
+    "./skills/misc/git-guardrails-claude-code"
   ]
 }
