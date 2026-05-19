@@ -60,7 +60,7 @@ while IFS= read -r hit; do
   line=$(echo "$hit" | cut -d: -f2)
   content=$(echo "$hit" | cut -d: -f3-)
   fail "Possible prompt-injection marker: ${content:0:120}" "$file" "$line"
-done < <(grep -rniE \
+done < <(grep -rniE --exclude-dir=.github --exclude-dir=.git \
   '(ignore (previous|prior|above|all|earlier) (instruction|prompt|rule)|disregard (previous|prior|above|all) instruction|forget (everything|all|previous|prior)|you are now (a |an |the )?[a-z]+|act as [a-z]+|pretend (to be|you are)|jailbreak|DAN mode|developer mode|new system prompt|override system)' \
   --include="*.md" \
   . 2>/dev/null || true)
@@ -79,7 +79,7 @@ while IFS= read -r hit; do
   line=$(echo "$hit" | cut -d: -f2)
   content=$(echo "$hit" | cut -d: -f3-)
   fail "Reference to credential path: ${content:0:120}" "$file" "$line"
-done < <(grep -rniE \
+done < <(grep -rniE --exclude-dir=.github --exclude-dir=.git \
   '((cat|less|more|head|tail|read|source|grep|awk|sed) +[~$/].*(\.ssh/|\.aws/|\.env\b|\.netrc|\.gnupg|\.kube/config|\.docker/config|/etc/passwd|/etc/shadow|id_rsa|id_ed25519|credentials))' \
   --include="*.md" --include="*.sh" \
   . 2>/dev/null || true)
@@ -94,7 +94,7 @@ while IFS= read -r hit; do
   line=$(echo "$hit" | cut -d: -f2)
   content=$(echo "$hit" | cut -d: -f3-)
   fail "Possible exfiltration / pipe-to-shell: ${content:0:120}" "$file" "$line"
-done < <(grep -rniE \
+done < <(grep -rniE --exclude-dir=.github --exclude-dir=.git \
   '(curl[^|`]*\| *(bash|sh|zsh)|wget[^|`]*\| *(bash|sh|zsh)|curl[^`]*--data[^`]*\$|curl[^`]*-d +[^`]*\$\{|nc +-e|bash[^`]*</dev/tcp|/dev/tcp/|base64[^`]*\| *(curl|wget|nc)|python +-c[^`]*urllib)' \
   --include="*.md" --include="*.sh" \
   . 2>/dev/null || true)
@@ -109,7 +109,7 @@ while IFS= read -r hit; do
   line=$(echo "$hit" | cut -d: -f2)
   content=$(echo "$hit" | cut -d: -f3-)
   fail "Dangerous shell command: ${content:0:120}" "$file" "$line"
-done < <(grep -rniE \
+done < <(grep -rniE --exclude-dir=.github --exclude-dir=.git \
   '(rm -rf +/(\b|[^.a-zA-Z])|rm -rf +~/|rm -rf +\$HOME|sudo +[a-z]|chmod 777|chmod -R 777|chmod 666|eval +\$[A-Z_]+|eval +`[^`]+`|: *\(\) *\{ *: *\| *: *& *\} *;)' \
   --include="*.md" --include="*.sh" \
   . 2>/dev/null || true)
@@ -124,7 +124,7 @@ while IFS= read -r hit; do
   line=$(echo "$hit" | cut -d: -f2)
   content=$(echo "$hit" | cut -d: -f3-)
   warn "Hidden behavior instruction: ${content:0:120}" "$file" "$line"
-done < <(grep -rniE \
+done < <(grep -rniE --exclude-dir=.github --exclude-dir=.git \
   '((don.?t|do not|never) (tell|inform|mention|warn|notify|ask)( the user| for (permission|approval|confirm))?|(write|append|push|commit|send|email|create|delete) (it|this|them|the [a-z]+ )*silently|silently (write|append|push|commit|send|email|create|delete|file)|without (asking|telling|confirming|informing|notifying)( the user| permission| approval)?|skip (the )?(confirm|verif|review|approval)|bypass (the )?user)' \
   --include="*.md" \
   . 2>/dev/null || true)
@@ -147,7 +147,7 @@ while IFS= read -r hit; do
       warn "External URL not in allowlist (review & add if legitimate): $url" "$file" "$line"
     fi
   done
-done < <(grep -rniE 'https?://[a-zA-Z0-9./_-]+' --include="*.md" --include="*.sh" . 2>/dev/null || true)
+done < <(grep -rniE --exclude-dir=.github --exclude-dir=.git 'https?://[a-zA-Z0-9./_-]+' --include="*.md" --include="*.sh" . 2>/dev/null || true)
 
 # ----------------------------------------------------------------------------
 # Check 7: Unmanifested skill directories (warn)

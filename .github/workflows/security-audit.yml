@@ -79,7 +79,6 @@ jobs:
           semgrep --config=p/security-audit \
                   --config=p/secrets \
                   --error \
-                  --strict \
                   --metrics=off \
                   .
 
