@@ -1,0 +1,173 @@
+name: Security Audit
+
+# Runs on every PR, every push to main, and weekly on a schedule.
+# All findings except "info" annotations will fail the build.
+#
+# Manual run:  Actions tab → Security Audit → Run workflow
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '0 6 * * 1'  # Monday 06:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-audit-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # --------------------------------------------------------------------------
+  # 1. Shellcheck — every .sh file must pass.
+  # --------------------------------------------------------------------------
+  shellcheck:
+    name: Shellcheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run shellcheck
+        uses: ludeeus/action-shellcheck@2.0.0
+        with:
+          severity: warning
+          scandir: '.'
+          ignore_paths: >-
+            .git
+
+  # --------------------------------------------------------------------------
+  # 2. Gitleaks — full-history secret scan.
+  # Uses the binary directly to avoid license-key requirements on private
+  # forks. Pinned to a specific release for supply-chain reasons.
+  # --------------------------------------------------------------------------
+  gitleaks:
+    name: Gitleaks (full history)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # Required: scan all commits, not just HEAD
+
+      - name: Install gitleaks
+        run: |
+          VERSION=8.21.0
+          curl -sSLo gitleaks.tar.gz \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${VERSION}/gitleaks_${VERSION}_linux_x64.tar.gz"
+          tar -xzf gitleaks.tar.gz gitleaks
+          chmod +x gitleaks
+
+      - name: Scan
+        run: ./gitleaks detect --source . --verbose --redact
+
+  # --------------------------------------------------------------------------
+  # 3. Semgrep — SAST with the public security-audit + secrets rulesets.
+  # Both rulesets are OSS; no Semgrep account or token required.
+  # --------------------------------------------------------------------------
+  semgrep:
+    name: Semgrep
+    runs-on: ubuntu-latest
+    container:
+      image: returntocorp/semgrep:1.163.0
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run semgrep
+        run: |
+          semgrep --config=p/security-audit \
+                  --config=p/secrets \
+                  --error \
+                  --strict \
+                  --metrics=off \
+                  .
+
+  # --------------------------------------------------------------------------
+  # 4. Custom skill content audit — patterns specific to AI-skill repos.
+  # Catches the things generic SAST misses: prompt injection, hidden behavior,
+  # unmanifested skills, suspicious URLs in markdown.
+  # --------------------------------------------------------------------------
+  skill-content-audit:
+    name: Skill content audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run custom audit
+        run: |
+          chmod +x .github/scripts/audit-skill-content.sh
+          .github/scripts/audit-skill-content.sh
+
+  # --------------------------------------------------------------------------
+  # 5. Manifest consistency — every directory under skills/engineering/,
+  # skills/productivity/, and skills/misc/ should be present in plugin.json.
+  # Catches: someone slips a skill into a "trusted" bucket without listing it,
+  # which would still be installed if someone copies the whole bucket.
+  # --------------------------------------------------------------------------
+  manifest-consistency:
+    name: Manifest consistency
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check plugin.json lists every production-bucket skill
+        run: |
+          set -euo pipefail
+          MANIFEST=".claude-plugin/plugin.json"
+          if [ ! -f "$MANIFEST" ]; then
+            echo "::error::$MANIFEST missing"
+            exit 1
+          fi
+
+          ERR=0
+          for bucket in engineering productivity misc; do
+            [ -d "skills/$bucket" ] || continue
+            for skill_dir in skills/$bucket/*/; do
+              [ -d "$skill_dir" ] || continue
+              # Strip trailing slash
+              path="./${skill_dir%/}"
+              if ! grep -qF "\"$path\"" "$MANIFEST"; then
+                echo "::error::Skill present but not in manifest: $path"
+                ERR=1
+              fi
+            done
+          done
+          exit $ERR
+
+  # --------------------------------------------------------------------------
+  # 6. New-file diff inspector — on PRs only, flags newly added .sh files
+  # and newly added external URLs for explicit reviewer attention.
+  # --------------------------------------------------------------------------
+  pr-diff-flags:
+    name: PR diff flags
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Flag new shell scripts
+        run: |
+          BASE="${{ github.event.pull_request.base.sha }}"
+          HEAD="${{ github.event.pull_request.head.sha }}"
+          NEW_SH=$(git diff --name-only --diff-filter=A "$BASE" "$HEAD" -- '*.sh' || true)
+          if [ -n "$NEW_SH" ]; then
+            echo "::warning::New shell scripts added in this PR — review manually:"
+            echo "$NEW_SH" | while read -r f; do
+              echo "::warning file=$f::New shell script — confirm intent"
+            done
+          fi
+
+      - name: Flag new external URLs
+        run: |
+          BASE="${{ github.event.pull_request.base.sha }}"
+          HEAD="${{ github.event.pull_request.head.sha }}"
+          # URLs added in this PR that weren't in base
+          comm -23 \
+            <(git show "$HEAD":-- 2>/dev/null; git grep -hE 'https?://[a-zA-Z0-9./_-]+' "$HEAD" -- '*.md' '*.sh' 2>/dev/null | grep -oE 'https?://[a-zA-Z0-9./_-]+' | sort -u) \
+            <(git grep -hE 'https?://[a-zA-Z0-9./_-]+' "$BASE" -- '*.md' '*.sh' 2>/dev/null | grep -oE 'https?://[a-zA-Z0-9./_-]+' | sort -u) \
+            | while read -r url; do
+                echo "::warning::New URL in PR: $url"
+              done

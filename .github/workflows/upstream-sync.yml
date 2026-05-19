@@ -1,0 +1,112 @@
+name: Upstream Sync Check
+
+# Weekly check for new commits in mattpocock/skills. If there are any,
+# opens a PR with the merge so the Security Audit workflow runs on it.
+# NEVER auto-merges — you review the diff and the audit findings manually.
+
+on:
+  schedule:
+    - cron: '0 9 * * 1'  # Monday 09:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  sync:
+    name: Check upstream and open PR
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Configure git identity
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Add upstream remote and fetch
+        run: |
+          git remote add upstream https://github.com/mattpocock/skills.git 2>/dev/null || true
+          git fetch upstream main
+
+      - name: Determine if behind upstream
+        id: behind
+        run: |
+          BEHIND=$(git rev-list --count HEAD..upstream/main)
+          echo "count=$BEHIND" >> "$GITHUB_OUTPUT"
+          echo "Behind upstream by $BEHIND commits"
+
+      - name: Build diff summary
+        if: steps.behind.outputs.count != '0'
+        run: |
+          {
+            echo "## ⚠️ Manual security review required"
+            echo ""
+            echo "This PR pulls $BEHIND new commit(s) from \`mattpocock/skills\`."
+            echo "The Security Audit workflow has run on this branch — check its results."
+            echo "Also review the diff yourself before merging."
+            echo ""
+            echo "### New commits"
+            echo ""
+            echo '```'
+            git log --oneline HEAD..upstream/main
+            echo '```'
+            echo ""
+            echo "### Files changed"
+            echo ""
+            echo '```'
+            git diff --stat HEAD upstream/main
+            echo '```'
+            echo ""
+            echo "### Review checklist"
+            echo ""
+            echo "- [ ] Security Audit workflow passed on this PR"
+            echo "- [ ] No new shell scripts (or all reviewed)"
+            echo "- [ ] No new external URLs (or all reviewed and added to allowlist)"
+            echo "- [ ] No new \`SKILL.md\` instructions that bypass user confirmation"
+            echo "- [ ] No new sensitive-path references"
+            echo "- [ ] Manifest changes (\`.claude-plugin/plugin.json\`) reviewed"
+            echo "- [ ] Diff read end-to-end"
+          } > /tmp/pr-body.md
+        env:
+          BEHIND: ${{ steps.behind.outputs.count }}
+
+      - name: Create sync branch
+        if: steps.behind.outputs.count != '0'
+        id: branch
+        run: |
+          BRANCH="upstream-sync/$(date +%Y-%m-%d)"
+          echo "name=$BRANCH" >> "$GITHUB_OUTPUT"
+          # Delete remote branch if it already exists from a previous run today
+          git push origin --delete "$BRANCH" 2>/dev/null || true
+          git checkout -b "$BRANCH"
+          # Merge upstream, leaving conflicts (if any) for human resolution
+          git merge upstream/main --no-edit || {
+            echo "::warning::Merge conflicts — leaving them in the PR for manual resolution"
+            git add -A
+            git commit -m "Sync upstream (conflicts present — resolve manually)" || true
+          }
+          git push -u origin "$BRANCH"
+
+      - name: Open PR
+        if: steps.behind.outputs.count != '0'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BRANCH: ${{ steps.branch.outputs.name }}
+        run: |
+          # Don't open duplicate PRs
+          EXISTING=$(gh pr list --head "$BRANCH" --json number --jq '.[0].number' || true)
+          if [ -n "$EXISTING" ]; then
+            echo "PR #$EXISTING already exists for $BRANCH"
+            exit 0
+          fi
+          gh pr create \
+            --base main \
+            --head "$BRANCH" \
+            --title "🔍 Upstream sync $(date +%Y-%m-%d) — manual security review required" \
+            --body-file /tmp/pr-body.md \
+            --label "upstream-sync,needs-review"
